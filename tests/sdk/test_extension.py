@@ -392,6 +392,24 @@ class TestExtension(unittest.TestCase):
             self.assertEqual(str(e), expected)
         extension._client.send_dt_event.assert_called_once_with(valid_pattern)
 
+    def test_report_dt_event_dict_list_properties(self):
+        extension = Extension()
+        extension._is_fastcheck = False
+        extension._client = MagicMock()
+
+        event = {
+            "eventType": DtEventType.CUSTOM_INFO,
+            "title": "test_event",
+            "properties": {"dt.security_context": ["abcd", "foo"]},
+        }
+        extension.report_dt_event_dict(event)
+        extension._client.send_dt_event.assert_called_once_with(event)
+
+        with self.assertRaises(ValueError):
+            extension.report_dt_event_dict(
+                {"eventType": DtEventType.CUSTOM_INFO, "title": "t", "properties": {"dt.security_context": ["a", 1]}}
+            )
+
     def test_send_count_delta_signal_force_true(self):
         extension = get_helper_extension()
         extension.extension_logger = MagicMock()
@@ -1049,5 +1067,49 @@ class TestGetTagsAndFieldsDimensions(unittest.TestCase):
         assert self.extension.get_fields_dimensions(endpoint) == {"valid.key": "v"}
 
     def test_null_lists_treated_as_empty(self):
-        endpoint = {"primaryFields": None, "primaryTags": None}
+        endpoint = {"primaryFields": None, "primaryTags": None, "dtAttributes": None}
         assert self.extension.get_tags_and_fields_dimensions(endpoint) == {}
+
+    def test_dt_attributes_security_context_list_multi_value(self):
+        endpoint = {"dtAttributes": {"dt.security_context.list": ["foo", "bar"]}}
+        assert self.extension.get_dt_attributes_dimensions(endpoint) == {"dt.security_context": ["foo", "bar"]}
+
+    def test_dt_attributes_security_context_list_single_value_is_string(self):
+        endpoint = {"dtAttributes": {"dt.security_context.list": ["foo"]}}
+        assert self.extension.get_dt_attributes_dimensions(endpoint) == {"dt.security_context": "foo"}
+
+    def test_dt_attributes_security_context_string(self):
+        endpoint = {"dtAttributes": {"dt.security_context": "foo"}}
+        assert self.extension.get_dt_attributes_dimensions(endpoint) == {"dt.security_context": "foo"}
+
+    def test_dt_attributes_list_key_is_never_emitted(self):
+        endpoint = {"dtAttributes": {"dt.security_context.list": ["foo", "bar"]}}
+        assert "dt.security_context.list" not in self.extension.get_dt_attributes_dimensions(endpoint)
+
+    def test_dt_attributes_drops_empty_and_duplicates(self):
+        endpoint = {"dtAttributes": {"dt.security_context.list": ["foo", "", "  ", "foo", None, "bar"]}}
+        assert self.extension.get_dt_attributes_dimensions(endpoint) == {"dt.security_context": ["foo", "bar"]}
+
+    def test_dt_attributes_empty(self):
+        assert self.extension.get_dt_attributes_dimensions({"dtAttributes": {}}) == {}
+        assert self.extension.get_dt_attributes_dimensions({"dtAttributes": {"dt.security_context.list": []}}) == {}
+        assert self.extension.get_dt_attributes_dimensions({}) == {}
+
+    def test_dt_attributes_other_attributes_pass_through(self):
+        endpoint = {"dtAttributes": {"dt.security_context.list": ["foo"], "dt.cost.center": "costc"}}
+        assert self.extension.get_dt_attributes_dimensions(endpoint) == {
+            "dt.security_context": "foo",
+            "dt.cost.center": "costc",
+        }
+
+    def test_merged_dimensions_include_dt_attributes(self):
+        endpoint = {
+            "primaryFields": [{"key": "aws.account.id", "value": "aws_test"}],
+            "primaryTags": [{"key": "primary_tags.test_a", "value": "value_b"}],
+            "dtAttributes": {"dt.security_context.list": ["team-a", "team-b"]},
+        }
+        assert self.extension.get_tags_and_fields_dimensions(endpoint) == {
+            "aws.account.id": "aws_test",
+            "primary_tags.test_a": "value_b",
+            "dt.security_context": ["team-a", "team-b"],
+        }
