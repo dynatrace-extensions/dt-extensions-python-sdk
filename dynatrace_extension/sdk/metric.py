@@ -2,12 +2,17 @@
 #
 # SPDX-License-Identifier: MIT
 
+import json
 from datetime import datetime
 from enum import Enum
 
 # https://bitbucket.lab.dynatrace.org/projects/ONE/repos/schemaless-metrics-spec/browse/limits.md
 LIMIT_DIMENSIONS_COUNT = 50
 LIMIT_LINE_LENGTH = 2000
+
+# A dimension value is either a single string or, for multi-value dimensions
+# such as dt.security_context, a list of strings (MINT v2 array dimension).
+DimensionValue = str | list[str]
 
 CLIENT_FACING_SFM_NAMESPACE = "dsfm"
 INTERNAL_SFM_NAMESPACE = "isfm"
@@ -41,7 +46,7 @@ class Metric:
         self,
         key: str,
         value: float | int | str | SummaryStat,
-        dimensions: dict[str, str] | None = None,
+        dimensions: dict[str, DimensionValue] | None = None,
         metric_type: MetricType = MetricType.GAUGE,
         timestamp: datetime | None = None,
     ):
@@ -49,7 +54,7 @@ class Metric:
         self.value: float | int | str | SummaryStat = value
         if dimensions is None:
             dimensions = {}
-        self.dimensions: dict[str, str] = dimensions
+        self.dimensions: dict[str, DimensionValue] = dimensions
         self.metric_type: MetricType = metric_type
         self.timestamp: datetime | None = timestamp
 
@@ -83,7 +88,7 @@ class Metric:
         if not self.dimensions:
             return f"{self.key}"
 
-        dimensions_string = ",".join([f'{k}="{v}"' for k, v in self.dimensions.items()])
+        dimensions_string = ",".join([f"{k}={_format_dimension_value(v)}" for k, v in self.dimensions.items()])
         return f"{self.key},{dimensions_string}"
 
     def validate(self) -> bool:
@@ -103,13 +108,25 @@ class SfmMetric(Metric):
         self,
         key: str,
         value: float | int | str | SummaryStat,
-        dimensions: dict[str, str] | None = None,
+        dimensions: dict[str, DimensionValue] | None = None,
         metric_type: MetricType = MetricType.GAUGE,
         timestamp: datetime | None = None,
         client_facing: bool = False,
     ):
         key = create_sfm_metric_key(key, client_facing)
         super().__init__(key, value, dimensions, metric_type, timestamp)
+
+
+def _format_dimension_value(value: DimensionValue) -> str:
+    """Format a dimension value for a MINT line.
+
+    Single values are quoted as before. Lists and tuples are written as a MINT v2
+    array, e.g. ``["val1","val2"]``, which EEC parses as a multi-value dimension.
+    The array must not be wrapped in quotes, or EEC treats it as a plain string.
+    """
+    if isinstance(value, (list, tuple)):
+        return "[" + ",".join(json.dumps(str(v)) for v in value) + "]"
+    return f'"{value}"'
 
 
 def create_sfm_metric_key(key: str, client_facing: bool = False) -> str:

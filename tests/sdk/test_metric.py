@@ -18,6 +18,18 @@ class TestMetric(unittest.TestCase):
         metric = Metric("myMetric", 101, dimensions={"someid": "42", "descr": "Interface73/0/10"})
         self.assertEqual(metric.to_mint_line(), 'myMetric,someid="42",descr="Interface73/0/10" gauge,101')
 
+    def test_multi_value_dimension(self):
+        metric = Metric("myMetric", 1, dimensions={"dt.security_context": ["val1", "val2"], "someid": "42"})
+        self.assertEqual(metric.to_mint_line(), 'myMetric,dt.security_context=["val1","val2"],someid="42" gauge,1')
+
+    def test_multi_value_dimension_escapes_values(self):
+        metric = Metric("myMetric", 1, dimensions={"dt.security_context": ['a"b', "c\\d"]})
+        self.assertEqual(metric.to_mint_line(), 'myMetric,dt.security_context=["a\\"b","c\\\\d"] gauge,1')
+
+    def test_multi_value_dimension_tuple(self):
+        metric = Metric("myMetric", 1, dimensions={"dt.security_context": ("a",)})
+        self.assertEqual(metric.to_mint_line(), 'myMetric,dt.security_context=["a"] gauge,1')
+
     def test_timestamp(self):
         timestamp = datetime(2022, 1, 1, 1, 0, 0, 0)
         metric = Metric("myMetric", 101, timestamp=timestamp)
