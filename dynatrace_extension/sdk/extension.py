@@ -9,7 +9,7 @@ import sys
 import threading
 import time
 from argparse import ArgumentParser
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 from enum import Enum
@@ -22,7 +22,7 @@ from .activation import ActivationConfig, ActivationType
 from .callback import WrappedCallback
 from .communication import CommunicationClient, DebugClient, HttpClient
 from .event import Severity
-from .metric import Metric, MetricType, SfmMetric, SummaryStat
+from .metric import DimensionValue, Metric, MetricType, SfmMetric, SummaryStat
 from .runtime import RuntimeProperties
 from .snapshot import Snapshot
 from .status import EndpointStatuses, EndpointStatusesMap, IgnoreStatus, Status, StatusValue
@@ -38,6 +38,8 @@ CALLBACKS_THREAD_POOL_SIZE = 100
 INTERNAL_THREAD_POOL_SIZE = 20
 HEARTBEAT_THREAD_POOL_SIZE = 10
 
+SECURITY_CONTEXT_KEY = "dt.security_context"
+SECURITY_CONTEXT_LIST_KEY = "dt.security_context.list"
 RFC_3339_FORMAT = "%Y-%m-%dT%H:%M:%SZ"
 DATASOURCE_TYPE = "python"
 
@@ -508,7 +510,7 @@ class Extension:
         self,
         key: str,
         value: float | str | int | SummaryStat,
-        dimensions: dict[str, str] | None = None,
+        dimensions: Mapping[str, DimensionValue] | None = None,
         techrule: str | None = None,
         timestamp: datetime | None = None,
         metric_type: MetricType = MetricType.GAUGE,
@@ -524,30 +526,28 @@ class Extension:
         Args:
             key: The metric key, must follow the MINT specification
             value: The metric value, can be a simple value or a SummaryStat
-            dimensions: A dictionary of dimensions
+            dimensions: A dictionary of dimensions. A value may be a list of strings
+                for multi-value dimensions such as ``dt.security_context``
             device_address: The address of a monitored device/endpoint which produced the metric
             techrule: The technology rule string set by self.techrule setter.
             timestamp: The timestamp of the metric, defaults to the current time
             metric_type: The type of the metric, defaults to MetricType.GAUGE
         """
 
-        if techrule:
-            if not dimensions:
-                dimensions = {}
-            if "dt.techrule.id" not in dimensions:
-                dimensions["dt.techrule.id"] = techrule
+        # Work on a copy: dimensions is a read-only Mapping and the caller's dict must not be mutated
+        dims: dict[str, DimensionValue] = dict(dimensions) if dimensions else {}
 
-        if device_address:
-            if not dimensions:
-                dimensions = {}
-            if "device.address" not in dimensions:
-                dimensions["device.address"] = device_address
+        if techrule and "dt.techrule.id" not in dims:
+            dims["dt.techrule.id"] = techrule
+
+        if device_address and "device.address" not in dims:
+            dims["device.address"] = device_address
 
         if metric_type == MetricType.COUNT and timestamp is None:
             # We must report a timestamp for count metrics
             timestamp = datetime.now()
 
-        metric = Metric(key=key, value=value, dimensions=dimensions, metric_type=metric_type, timestamp=timestamp)
+        metric = Metric(key=key, value=value, dimensions=dims, metric_type=metric_type, timestamp=timestamp)
         self._add_metric(metric)
 
     def report_mint_lines(self, lines: list[str]) -> None:
@@ -607,7 +607,7 @@ class Extension:
         end_time: int | None = None,
         timeout: int | None = None,
         entity_selector: str | None = None,
-        properties: dict[str, str] | None = None,
+        properties: Mapping[str, str | list[str]] | None = None,
     ) -> None:
         """
         Reports an event using the v2 event ingest API.
@@ -625,7 +625,8 @@ class Extension:
             end_time: The end time of event in UTC ms, if not set, current timestamp + timeout (optional)
             timeout: The timeout of event in minutes, if not set, 15 (optional)
             entity_selector: The entity selector, if not set, the event is associated with environment entity (optional)
-            properties: A map of event properties (optional)
+            properties: A map of event properties (optional). A value may be a list of strings
+                for multi-value properties such as ``dt.security_context``
         """
         event: dict[str, Any] = {"eventType": event_type, "title": title}
         if start_time:
@@ -637,7 +638,7 @@ class Extension:
         if entity_selector:
             event["entitySelector"] = entity_selector
         if properties:
-            event["properties"] = properties
+            event["properties"] = dict(properties)
 
         self._send_dt_event(event)
 
@@ -679,7 +680,12 @@ class Extension:
                     "properties": {
                         "type": "object",
                         "patternProperties": {
-                            "^.*$": {"type": "string"}
+                            "^.*$": {
+                                "oneOf": [
+                                    {"type": "string"},
+                                    {"type": "array", "items": {"type": "string"}}
+                                ]
+                            }
                         }
                     }
                 }
@@ -697,8 +703,11 @@ class Extension:
                 raise ValueError(msg)
             if key == "properties":
                 for prop_key, prop_val in value.items():
-                    if not isinstance(prop_key, str) or not isinstance(prop_val, str):
-                        msg = f'invalid "properties" member: {prop_key}: {prop_val}, required: "str": str'
+                    valid_val = isinstance(prop_val, str) or (
+                        isinstance(prop_val, list) and all(isinstance(v, str) for v in prop_val)
+                    )
+                    if not isinstance(prop_key, str) or not valid_val:
+                        msg = f'invalid "properties" member: {prop_key}: {prop_val}, required: "str": str | list[str]'
                         raise ValueError(msg)
         self._send_dt_event(event)
 
@@ -1219,13 +1228,63 @@ class Extension:
         """
         return {e["key"]: e.get("value") for e in endpoint.get("primaryTags") or [] if "key" in e}
 
-    def get_tags_and_fields_dimensions(self, endpoint: dict) -> dict:
-        """Parse primaryFields and primaryTags from an endpoint dict into a merged dimensions dictionary.
+    def get_dt_attributes_dimensions(self, endpoint: dict) -> dict:
+        """Parse the endpoint-level ``dtAttributes`` object into a dimensions dictionary.
+
+        Endpoints whose schema item carries the ``schemaEnrichment: addDtAttributes``
+        metadata receive a ``dtAttributes`` object, for example::
+
+            {"dtAttributes": {"dt.security_context.list": ["foo", "bar"]}}
+
+        ``dt.security_context.list`` is not a real dimension key: it is translated to
+        ``dt.security_context``. A plain ``dt.security_context`` string is also accepted
+        (the schema makes the two mutually exclusive). Empty and duplicate values are
+        dropped. Any other attribute in ``dtAttributes`` is passed through unchanged.
 
         Returns:
-            Merged dictionary from primaryFields and primaryTags entries.
+            Dictionary of dimensions. ``dt.security_context`` is a string when there is
+            one value, or a list of strings (multi-value dimension) when there are several.
+            Empty dict if ``dtAttributes`` is absent or empty.
         """
-        return {**self.get_fields_dimensions(endpoint), **self.get_tags_dimensions(endpoint)}
+        attributes = endpoint.get("dtAttributes") or {}
+        dimensions = {
+            k: v
+            for k, v in attributes.items()
+            if k not in (SECURITY_CONTEXT_KEY, SECURITY_CONTEXT_LIST_KEY) and v is not None
+        }
+
+        raw = attributes.get(SECURITY_CONTEXT_LIST_KEY)
+        if raw is None:
+            raw = attributes.get(SECURITY_CONTEXT_KEY)
+        if raw is None:
+            raw = []
+        elif not isinstance(raw, (list, tuple)):
+            raw = [raw]
+
+        values: list[str] = []
+        for item in raw:
+            if item is None:
+                continue
+            value = str(item).strip()
+            if value and value not in values:
+                values.append(value)
+
+        if values:
+            dimensions[SECURITY_CONTEXT_KEY] = values[0] if len(values) == 1 else values
+        return dimensions
+
+    def get_tags_and_fields_dimensions(self, endpoint: dict) -> dict:
+        """Parse primaryFields, primaryTags and dtAttributes from an endpoint dict into merged dimensions.
+
+        Returns:
+            Merged dictionary from primaryFields, primaryTags and dtAttributes
+            (with ``dt.security_context.list`` translated to ``dt.security_context``).
+        """
+        return {
+            **self.get_fields_dimensions(endpoint),
+            **self.get_tags_dimensions(endpoint),
+            **self.get_dt_attributes_dimensions(endpoint),
+        }
 
     @property
     def techrule(self) -> str:

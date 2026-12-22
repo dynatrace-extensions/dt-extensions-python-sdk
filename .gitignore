@@ -171,3 +171,6 @@ test_temp/
 # Thumbnails
 .DS_Store
 Thumb.db
+
+# Certificates
+certificates/*

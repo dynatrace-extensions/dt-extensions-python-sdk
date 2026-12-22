@@ -2,14 +2,14 @@
 #
 # SPDX-License-Identifier: MIT
 
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from datetime import datetime, timedelta
 
 from .activation import ActivationConfig, ActivationType
 from .communication import Status
 from .event import Severity
 from .extension import DtEventType, Extension
-from .metric import MetricType, SummaryStat
+from .metric import DimensionValue, MetricType, SummaryStat
 
 
 class _HelperExtension(Extension):
@@ -21,7 +21,7 @@ class _HelperExtension(Extension):
 def report_metric(
     key: str,
     value: float | str | int | SummaryStat,
-    dimensions: dict[str, str] | None = None,
+    dimensions: Mapping[str, DimensionValue] | None = None,
     techrule: str | None = None,
     timestamp: datetime | None = None,
     metric_type: MetricType = MetricType.GAUGE,
@@ -56,7 +56,7 @@ def report_dt_event(
     end_time: int | None = None,
     timeout: int | None = None,
     entity_selector: str | None = None,
-    properties: dict[str, str] | None = None,
+    properties: Mapping[str, str | list[str]] | None = None,
 ) -> None:
     """
     Reports a custom event v2 using event ingest
