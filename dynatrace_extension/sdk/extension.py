@@ -9,7 +9,7 @@ import sys
 import threading
 import time
 from argparse import ArgumentParser
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 from enum import Enum
@@ -510,7 +510,7 @@ class Extension:
         self,
         key: str,
         value: float | str | int | SummaryStat,
-        dimensions: dict[str, DimensionValue] | None = None,
+        dimensions: Mapping[str, DimensionValue] | None = None,
         techrule: str | None = None,
         timestamp: datetime | None = None,
         metric_type: MetricType = MetricType.GAUGE,
@@ -534,23 +534,20 @@ class Extension:
             metric_type: The type of the metric, defaults to MetricType.GAUGE
         """
 
-        if techrule:
-            if not dimensions:
-                dimensions = {}
-            if "dt.techrule.id" not in dimensions:
-                dimensions["dt.techrule.id"] = techrule
+        # Work on a copy: dimensions is a read-only Mapping and the caller's dict must not be mutated
+        dims: dict[str, DimensionValue] = dict(dimensions) if dimensions else {}
 
-        if device_address:
-            if not dimensions:
-                dimensions = {}
-            if "device.address" not in dimensions:
-                dimensions["device.address"] = device_address
+        if techrule and "dt.techrule.id" not in dims:
+            dims["dt.techrule.id"] = techrule
+
+        if device_address and "device.address" not in dims:
+            dims["device.address"] = device_address
 
         if metric_type == MetricType.COUNT and timestamp is None:
             # We must report a timestamp for count metrics
             timestamp = datetime.now()
 
-        metric = Metric(key=key, value=value, dimensions=dimensions, metric_type=metric_type, timestamp=timestamp)
+        metric = Metric(key=key, value=value, dimensions=dims, metric_type=metric_type, timestamp=timestamp)
         self._add_metric(metric)
 
     def report_mint_lines(self, lines: list[str]) -> None:
@@ -610,7 +607,7 @@ class Extension:
         end_time: int | None = None,
         timeout: int | None = None,
         entity_selector: str | None = None,
-        properties: dict[str, str | list[str]] | None = None,
+        properties: Mapping[str, str | list[str]] | None = None,
     ) -> None:
         """
         Reports an event using the v2 event ingest API.
@@ -641,7 +638,7 @@ class Extension:
         if entity_selector:
             event["entitySelector"] = entity_selector
         if properties:
-            event["properties"] = properties
+            event["properties"] = dict(properties)
 
         self._send_dt_event(event)
 
@@ -1259,11 +1256,13 @@ class Extension:
         raw = attributes.get(SECURITY_CONTEXT_LIST_KEY)
         if raw is None:
             raw = attributes.get(SECURITY_CONTEXT_KEY)
-        if isinstance(raw, str):
+        if raw is None:
+            raw = []
+        elif not isinstance(raw, (list, tuple)):
             raw = [raw]
 
         values: list[str] = []
-        for item in raw or []:
+        for item in raw:
             if item is None:
                 continue
             value = str(item).strip()

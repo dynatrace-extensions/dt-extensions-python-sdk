@@ -392,6 +392,22 @@ class TestExtension(unittest.TestCase):
             self.assertEqual(str(e), expected)
         extension._client.send_dt_event.assert_called_once_with(valid_pattern)
 
+    def test_report_metric_does_not_mutate_caller_dimensions(self):
+        extension = Extension()
+        extension._add_metric = MagicMock()
+        dims = {"a": "1"}
+        extension.report_metric("my.metric", 1, dimensions=dims, techrule="rule", device_address="10.0.0.1")
+        assert dims == {"a": "1"}
+        metric = extension._add_metric.call_args[0][0]
+        assert metric.dimensions == {"a": "1", "dt.techrule.id": "rule", "device.address": "10.0.0.1"}
+
+    def test_report_metric_keeps_caller_techrule_and_device_address(self):
+        extension = Extension()
+        extension._add_metric = MagicMock()
+        dims = {"dt.techrule.id": "mine", "device.address": "mine"}
+        extension.report_metric("my.metric", 1, dimensions=dims, techrule="rule", device_address="10.0.0.1")
+        assert extension._add_metric.call_args[0][0].dimensions == dims
+
     def test_report_dt_event_dict_list_properties(self):
         extension = Extension()
         extension._is_fastcheck = False
@@ -1089,6 +1105,14 @@ class TestGetTagsAndFieldsDimensions(unittest.TestCase):
     def test_dt_attributes_drops_empty_and_duplicates(self):
         endpoint = {"dtAttributes": {"dt.security_context.list": ["foo", "", "  ", "foo", None, "bar"]}}
         assert self.extension.get_dt_attributes_dimensions(endpoint) == {"dt.security_context": ["foo", "bar"]}
+
+    def test_dt_attributes_scalar_security_context_does_not_raise(self):
+        assert self.extension.get_dt_attributes_dimensions({"dtAttributes": {"dt.security_context": 5}}) == {
+            "dt.security_context": "5"
+        }
+        assert self.extension.get_dt_attributes_dimensions({"dtAttributes": {"dt.security_context.list": 0}}) == {
+            "dt.security_context": "0"
+        }
 
     def test_dt_attributes_empty(self):
         assert self.extension.get_dt_attributes_dimensions({"dtAttributes": {}}) == {}

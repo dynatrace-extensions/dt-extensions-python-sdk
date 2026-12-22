@@ -30,6 +30,16 @@ class TestMetric(unittest.TestCase):
         metric = Metric("myMetric", 1, dimensions={"dt.security_context": ("a",)})
         self.assertEqual(metric.to_mint_line(), 'myMetric,dt.security_context=["a"] gauge,1')
 
+    def test_multi_value_dimension_non_ascii(self):
+        metric = Metric("myMetric", 1, dimensions={"dt.security_context": ["équipe", "b"]})
+        self.assertEqual(metric.to_mint_line(), 'myMetric,dt.security_context=["équipe","b"] gauge,1')
+
+    def test_dimensions_are_copied(self):
+        dims = {"a": "1"}
+        metric = Metric("myMetric", 1, dimensions=dims)
+        dims["b"] = "2"
+        self.assertEqual(metric.to_mint_line(), 'myMetric,a="1" gauge,1')
+
     def test_timestamp(self):
         timestamp = datetime(2022, 1, 1, 1, 0, 0, 0)
         metric = Metric("myMetric", 101, timestamp=timestamp)

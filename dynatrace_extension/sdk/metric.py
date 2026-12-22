@@ -3,6 +3,7 @@
 # SPDX-License-Identifier: MIT
 
 import json
+from collections.abc import Mapping
 from datetime import datetime
 from enum import Enum
 
@@ -46,15 +47,14 @@ class Metric:
         self,
         key: str,
         value: float | int | str | SummaryStat,
-        dimensions: dict[str, DimensionValue] | None = None,
+        dimensions: Mapping[str, DimensionValue] | None = None,
         metric_type: MetricType = MetricType.GAUGE,
         timestamp: datetime | None = None,
     ):
         self.key: str = key
         self.value: float | int | str | SummaryStat = value
-        if dimensions is None:
-            dimensions = {}
-        self.dimensions: dict[str, DimensionValue] = dimensions
+        # Copy so the metric never aliases (or mutates) the caller's mapping
+        self.dimensions: dict[str, DimensionValue] = dict(dimensions) if dimensions else {}
         self.metric_type: MetricType = metric_type
         self.timestamp: datetime | None = timestamp
 
@@ -108,7 +108,7 @@ class SfmMetric(Metric):
         self,
         key: str,
         value: float | int | str | SummaryStat,
-        dimensions: dict[str, DimensionValue] | None = None,
+        dimensions: Mapping[str, DimensionValue] | None = None,
         metric_type: MetricType = MetricType.GAUGE,
         timestamp: datetime | None = None,
         client_facing: bool = False,
@@ -125,7 +125,7 @@ def _format_dimension_value(value: DimensionValue) -> str:
     The array must not be wrapped in quotes, or EEC treats it as a plain string.
     """
     if isinstance(value, (list, tuple)):
-        return "[" + ",".join(json.dumps(str(v)) for v in value) + "]"
+        return "[" + ",".join(json.dumps(str(v), ensure_ascii=False) for v in value) + "]"
     return f'"{value}"'
 
 
