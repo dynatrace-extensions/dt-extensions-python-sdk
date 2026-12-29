@@ -291,7 +291,7 @@ class Extension:
         self._parse_args()
 
         for function, interval, args, activation_type in Extension.schedule_decorators:
-            params = (self,)
+            params: tuple[Any, ...] = (self,)
             if args is not None:
                 params = params + args
             self.schedule(function, interval, params, activation_type)
